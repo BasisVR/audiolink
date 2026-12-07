@@ -1,5 +1,4 @@
 ﻿using System;
-
 using UnityEngine;
 
 namespace AudioLink
@@ -24,8 +23,8 @@ namespace AudioLink
     public partial class AudioLink : MonoBehaviour
 #endif
     {
-        const float AudioLinkVersionNumberMajor = 2.00f;
-        const float AudioLinkVersionNumberMinor = 0.00f;
+        const float AudioLinkVersionNumberMajor = 3.00f;
+        const float AudioLinkVersionNumberMinor = 1.02f;
 
         [Header("Main Settings")]
         [Tooltip("Should be used with AudioLinkInput unless source is 2D. WARNING: if used with a custom 3D audio source (not through AudioLinkInput), audio reactivity will be attenuated by player position away from the Audio Source")]
@@ -97,7 +96,7 @@ namespace AudioLink
         [Header("Theme Colors")]
         [Tooltip("Enable for custom theme colors for Avatars to use.")]
 #if UNITY_EDITOR
-        [Editor.StringInList("ColorChord Colors", "Custom")]
+        [Editor.StringInList("ColorChord Colors", "Custom", "Persistent ColorChord Colors")]
 #endif
         public int themeColorMode;
         public Color customThemeColor0 = new Color(1.0f, 1.0f, 0.0f, 1.0f);
@@ -125,6 +124,12 @@ namespace AudioLink
 
         private bool _audioLinkEnabled = true;
 
+        public bool AudioLinkEnabled
+        {
+            get => _audioLinkEnabled;
+            set => SetAudioLinkState(value);
+        }
+
         private float[] _audioFramesL = new float[1023 * 4];
         private float[] _audioFramesR = new float[1023 * 4];
         private float[] _samples = new float[1023];
@@ -139,21 +144,33 @@ namespace AudioLink
 #if UDONSHARP
         private bool _hasInitializedTime = false;
         private VRCPlayerApi _localPlayer;
-#endif
-        private double _fpsTime = 0;
-        private int _fpsCount = 0;
-
-#if UDONSHARP
         private double GetElapsedSecondsSince2019() { return (Networking.GetNetworkDateTime() - new DateTime(2020, 1, 1)).TotalSeconds; }
         //private double GetElapsedSecondsSinceMidnightUTC() { return (Networking.GetNetworkDateTime() - DateTime.UtcNow.Date ).TotalSeconds; }
 #else
         private double GetElapsedSecondsSince2019() { return (DateTime.UtcNow - new DateTime(2020, 1, 1)).TotalSeconds; }
 #endif
 
+        private double _fpsTime = 0;
+        private int _fpsCount = 0;
+#if UNITY_EDITOR
+        private int _lastUpdatedFrame = -1;
+#endif
+
         // Fix for AVPro mono game output bug (if running the game with a mono output source like a headset)
         private int _rightChannelTestDelay = 300;
         private int _rightChannelTestCounter;
         private bool _ignoreRightChannel = false;
+        private CustomRenderTextureUpdateMode initialUpdateMode = CustomRenderTextureUpdateMode.Realtime;
+
+#if UDONSHARP || CVR_CCK_EXISTS
+        [HideInInspector, SerializeField] private Transform audioTarget = null;
+        [HideInInspector, SerializeField] private Component audioListenerTarget = null;
+        [HideInInspector, SerializeField] private bool autoDetectAudioTarget = false;
+#else
+        public Transform audioTarget = null;
+        public AudioListener audioListenerTarget = null;
+        public bool autoDetectAudioTarget = true;
+#endif
 
         #region PropertyIDs
 
@@ -344,11 +361,11 @@ namespace AudioLink
 
             LinkAnalyzer(WebALID, audioSource.clip.length, 4096);
 
-            Application.focusChanged += (focus) => 
+            Application.focusChanged += (focus) =>
             {
-                if (_audioLinkEnabled) 
+                if (_audioLinkEnabled)
                 {
-                    if (focus) 
+                    if (focus)
                     {
                         LinkAnalyzer(WebALID, audioSource.clip.length, 4096);
                     }
@@ -369,13 +386,23 @@ namespace AudioLink
 
             gameObject.SetActive(true); // client disables extra cameras, so set it true
             transform.position = new Vector3(0f, 10000000f, 0f); // keep this in a far away place
-
+            initialUpdateMode = audioRenderTexture.updateMode;
 
             // Disable camera on start if user didn't ask for it
             if (!audioDataToggle)
             {
                 DisableReadback();
             }
+
+#if !UDONSHARP && !CVR_CCK_EXISTS
+            if (autoDetectAudioTarget) Invoke(nameof(AutoCacheAudioTarget), 1);
+#endif
+        }
+
+        void OnDestroy()
+        {
+            // makes sure that playmode doesn't permanently modify the update mode
+            if (audioRenderTexture != null) { audioRenderTexture.updateMode = initialUpdateMode; }
         }
 
         // TODO(3): try to port this to standalone
@@ -476,12 +503,13 @@ namespace AudioLink
                 return;
             }
 
-            if (audioDataToggle)
+            if (audioDataToggle && audioRenderTexture != null)
             {
 #if UDONSHARP
                 VRCAsyncGPUReadback.Request(audioRenderTexture, 0, TextureFormat.RGBAFloat, (VRC.Udon.Common.Interfaces.IUdonEventReceiver)(Component)this);
 #else
-                AsyncGPUReadback.Request(audioRenderTexture, 0, TextureFormat.RGBAFloat, OnAsyncGpuReadbackComplete);
+                readbackComplete ??= OnAsyncGpuReadbackComplete;
+                AsyncGPUReadback.Request(audioRenderTexture, 0, TextureFormat.RGBAFloat, readbackComplete);
 #endif
             }
 
@@ -544,10 +572,21 @@ namespace AudioLink
 
                 // Used to correct for the volume of the audio source component
 
-                audioMaterial.SetFloat(_SourceVolume, audioSource.volume);
-                audioMaterial.SetFloat(_SourceSpatialBlend, audioSource.spatialBlend);
-                audioMaterial.SetVector(_SourcePosition, audioSource.transform.position);
+                float sourceVolume = audioSource.volume;
+                Vector3 sourcePosition = audioSource.transform.position;
+                float sourceMax = audioSource.maxDistance;
 
+                AnimationCurve sourceBlendCurve = audioSource.GetCustomCurve(AudioSourceCurveType.SpatialBlend);
+                AnimationCurve sourceFalloffCurve = audioSource.GetCustomCurve(AudioSourceCurveType.CustomRolloff);
+                var playerEars = GetHearingLocation();
+                float listeningDistance = Vector3.Distance(playerEars, sourcePosition) / sourceMax;
+                float sourceFalloff = sourceFalloffCurve.Evaluate(listeningDistance);
+                float sourceBlend = sourceBlendCurve.Evaluate(listeningDistance);
+                sourceVolume = Mathf.Lerp(sourceVolume, sourceVolume * sourceFalloff, sourceBlend);
+
+                audioMaterial.SetFloat(_SourceVolume, sourceVolume);
+                audioMaterial.SetFloat(_SourceSpatialBlend, sourceBlend);
+                audioMaterial.SetVector(_SourcePosition, sourcePosition);
 
                 if (autoSetMediaState)
                 {
@@ -598,8 +637,67 @@ namespace AudioLink
             UpdateSettings();
             UpdateThemeColors();
             UpdateCustomStrings();
+
+            // Handle updating the CRT when in-editor
+            // mitigation for stacked CRT updates per frame when multiple views are selected.
+            if (_audioLinkEnabled)
+                if (audioRenderTexture.updateMode == CustomRenderTextureUpdateMode.OnDemand && _lastUpdatedFrame != Time.frameCount)
+                {
+                    _lastUpdatedFrame = Time.frameCount;
+                    audioRenderTexture.Update();
+                }
 #endif
         }
+
+        private Vector3 GetHearingLocation()
+        {
+#if UDONSHARP
+            return _localPlayer.GetTrackingData(VRCPlayerApi.TrackingDataType.Head).position;
+#elif CVR_CCK_EXISTS
+            // TODO: Update with the actual logic for where the player's head is.
+            return audioSource.transform.position;
+#else
+            // if audioTarget is unavailable, use the audioSource position to make the curves use 0 for listening distance
+            return audioTarget != null ? audioTarget.position : audioSource.transform.position;
+#endif
+        }
+
+#if !UDONSHARP && !CVR_CCK_EXISTS
+        private void AutoCacheAudioTarget()
+        {
+            if (!autoDetectAudioTarget || !_audioLinkEnabled) return;
+            Invoke(nameof(AutoCacheAudioTarget), audioTarget != null ? 10 : 1); // check faster until one is found
+            if (!enabled) return;
+            if (audioListenerTarget == null || !audioListenerTarget.isActiveAndEnabled)
+                CacheAudioTarget();
+        }
+
+        private void CacheAudioTarget()
+        {
+#if UNITY_6000_5_OR_NEWER
+            var listeners = FindObjectsByType<AudioListener>(FindObjectsInactive.Exclude);
+#elif UNITY_2022_3_OR_NEWER
+            var listeners = FindObjectsByType<AudioListener>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+#else
+            var listeners = FindObjectsOfType<AudioListener>(true);
+#endif
+            audioTarget = null;
+            foreach (var l in listeners)
+            {
+                if (!l.enabled) continue;
+                audioListenerTarget = l;
+                audioTarget = l.transform;
+#if UNITY_EDITOR
+                // ensure texture is actually assigned. Mitigates certain edge-cases with playmode.
+                // Why? No clue, but it keeps AudioLink from appearing broken when it's just the global variable that is unassigned for some reason.
+                if (GetGlobalTexture(_AudioTexture) == null)
+                    SetAudioLinkGlobalTexture();
+#endif
+                break;
+            }
+
+        }
+#endif
 
 #if UDONSHARP
         public override void OnAsyncGpuReadbackComplete(VRCAsyncGPUReadbackRequest request)
@@ -609,15 +707,13 @@ namespace AudioLink
             request.TryGetData(audioData);
         }
 #else
+        System.Action<AsyncGPUReadbackRequest> readbackComplete;
         public void OnAsyncGpuReadbackComplete(AsyncGPUReadbackRequest request)
         {
             if (request.hasError || !request.done) return;
 
             NativeArray<Color> data = request.GetData<Color>();
-            for (int i = 0; i < data.Length; i++)
-            {
-                audioData[i] = data[i];
-            }
+            NativeArray<Color>.Copy(data, 0, audioData, 0, Mathf.Min(data.Length, audioData.Length));
         }
 #endif
 
@@ -732,46 +828,46 @@ namespace AudioLink
         }
 #endif
 
-        private const int MaxLength = 32;
-        private int[] codePoints = new int[MaxLength];
-        public const int VecsLength = MaxLength / 4;
-        private Vector4[] vecs = new Vector4[VecsLength];
+        private const int GlobalStringMaxLength = 32;
+        private readonly int[] globalStringCodePoints = new int[GlobalStringMaxLength];
+        private const int GlobalStringPackedVectorsLength = GlobalStringMaxLength / 4;
+        private readonly Vector4[] globalStringPackedVectors = new Vector4[GlobalStringPackedVectorsLength];
 
         private void UpdateGlobalString(int nameID, string input)
         {
             InitIDs();
             int inputLength = input.Length;
             // Truncate the input if it exceeds the max length
-            if (inputLength > MaxLength)
+            if (inputLength > GlobalStringMaxLength)
             {
-                input = input.Substring(0, MaxLength);
+                input = input.Substring(0, GlobalStringMaxLength);
             }
             // Get unicode codepoints, clearing previous values to prevent leftover data
-            Array.Clear(codePoints, 0, MaxLength);
+            Array.Clear(globalStringCodePoints, 0, GlobalStringMaxLength);
             int codePointsLength = 0;
 
             for (int i = 0; i < inputLength; i++)
             {
-                codePoints[codePointsLength++] = Char.ConvertToUtf32(input, i);
-                if (Char.IsHighSurrogate(input[i]))
+                globalStringCodePoints[codePointsLength++] = char.ConvertToUtf32(input, i);
+                if (char.IsHighSurrogate(input[i]))
                 {
                     i += 1;
                 }
             }
 
             // Pack them into vectors, clearing previous values in vecs array
-            Array.Clear(vecs, 0, VecsLength);
+            Array.Clear(globalStringPackedVectors, 0, GlobalStringPackedVectorsLength);
             int j = 0;
-            for (int i = 0; i < VecsLength; i++)
+            for (int i = 0; i < GlobalStringPackedVectorsLength; i++)
             {
-                if (j < codePointsLength) vecs[i].x = IntToFloatBits24Bit((uint)codePoints[j++]); else break;
-                if (j < codePointsLength) vecs[i].y = IntToFloatBits24Bit((uint)codePoints[j++]); else break;
-                if (j < codePointsLength) vecs[i].z = IntToFloatBits24Bit((uint)codePoints[j++]); else break;
-                if (j < codePointsLength) vecs[i].w = IntToFloatBits24Bit((uint)codePoints[j++]); else break;
+                if (j < codePointsLength) globalStringPackedVectors[i].x = IntToFloatBits24Bit((uint)globalStringCodePoints[j++]); else break;
+                if (j < codePointsLength) globalStringPackedVectors[i].y = IntToFloatBits24Bit((uint)globalStringCodePoints[j++]); else break;
+                if (j < codePointsLength) globalStringPackedVectors[i].z = IntToFloatBits24Bit((uint)globalStringCodePoints[j++]); else break;
+                if (j < codePointsLength) globalStringPackedVectors[i].w = IntToFloatBits24Bit((uint)globalStringCodePoints[j++]); else break;
             }
 
             // Expose the vectors to shader without causing additional allocations
-            audioMaterial.SetVectorArray(nameID, vecs);
+            audioMaterial.SetVectorArray(nameID, globalStringPackedVectors);
         }
         public void ToggleAudioLink()
         {
@@ -780,11 +876,11 @@ namespace AudioLink
 
         public void SetAudioLinkState(bool state)
         {
-            if (state)
+            if (!_audioLinkEnabled && state)
             {
                 EnableAudioLink();
             }
-            else
+            else if (_audioLinkEnabled && !state)
             {
                 DisableAudioLink();
             }
@@ -794,8 +890,11 @@ namespace AudioLink
         {
             InitIDs();
             _audioLinkEnabled = true;
-            audioRenderTexture.updateMode = CustomRenderTextureUpdateMode.Realtime;
-            SetGlobalTextureWrapper(_AudioTexture, audioRenderTexture, UnityEngine.Rendering.RenderTextureSubElement.Default);
+            SetAudioLinkGlobalTexture();
+
+#if !UDONSHARP && !CVR_CCK_EXISTS
+            if (autoDetectAudioTarget) Invoke(nameof(AutoCacheAudioTarget), 1f);
+#endif
 
 #if UNITY_WEBGL && !UNITY_EDITOR
             SetupAnalyzerSpace();
@@ -812,6 +911,24 @@ namespace AudioLink
 #if UNITY_WEBGL && !UNITY_EDITOR
             UnlinkAnalyzer(WebALID);
 #endif
+
+#if !UDONSHARP && !CVR_CCK_EXISTS
+            CancelInvoke(nameof(AutoCacheAudioTarget));
+#endif
+        }
+
+        private void SetAudioLinkGlobalTexture()
+        {
+#if UNITY_EDITOR
+            // When running in editor, the monobehaviour should control the render texture update cycle.
+            // This mitigates the HYPERSPEED behaviour of the CRT updating multiple times per frame when more than one view camera (scene/view/whatever) is visible.
+            if (audioRenderTexture != null) { audioRenderTexture.updateMode = CustomRenderTextureUpdateMode.OnDemand; }
+#else
+            // In-game it will just update itself in realtime as expected.
+            if (audioRenderTexture != null) { audioRenderTexture.updateMode = CustomRenderTextureUpdateMode.Realtime; }
+#endif
+            SetGlobalTextureWrapper(_AudioTexture, audioRenderTexture, UnityEngine.Rendering.RenderTextureSubElement.Default);
+
         }
 
         public void SetGlobalTextureWrapper(int nameID, RenderTexture value, UnityEngine.Rendering.RenderTextureSubElement element)

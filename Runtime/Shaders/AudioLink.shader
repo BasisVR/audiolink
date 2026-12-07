@@ -157,18 +157,7 @@ Shader "AudioLink/Internal/AudioLink"
 
             Name "Pass1AudioDFT"
             CGPROGRAM
-            const static float lut[240] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.008, 0.01,
-                0.012, 0.014, 0.017, 0.02, 0.022, 0.025, 0.029, 0.032, 0.036, 0.04, 0.044, 0.048, 0.053, 0.057, 0.062, 0.067, 0.072, 0.078, 0.083, 0.089,
-                0.095, 0.101, 0.107, 0.114, 0.121, 0.128, 0.135, 0.142, 0.149, 0.157, 0.164, 0.172, 0.18, 0.188, 0.196, 0.205, 0.213, 0.222, 0.23, 0.239,
-                0.248, 0.257, 0.266, 0.276, 0.285, 0.294, 0.304, 0.313, 0.323, 0.333, 0.342, 0.352, 0.362, 0.372, 0.381, 0.391, 0.401, 0.411, 0.421, 0.431,
-                0.441, 0.451, 0.46, 0.47, 0.48, 0.49, 0.499, 0.509, 0.519, 0.528, 0.538, 0.547, 0.556, 0.565, 0.575, 0.584, 0.593, 0.601, 0.61, 0.619,
-                0.627, 0.636, 0.644, 0.652, 0.66, 0.668, 0.676, 0.684, 0.691, 0.699, 0.706, 0.713, 0.72, 0.727, 0.734, 0.741, 0.747, 0.754, 0.76, 0.766,
-                0.772, 0.778, 0.784, 0.79, 0.795, 0.801, 0.806, 0.811, 0.816, 0.821, 0.826, 0.831, 0.835, 0.84, 0.844, 0.848, 0.853, 0.857, 0.861, 0.864,
-                0.868, 0.872, 0.875, 0.879, 0.882, 0.885, 0.888, 0.891, 0.894, 0.897, 0.899, 0.902, 0.904, 0.906, 0.909, 0.911, 0.913, 0.914, 0.916, 0.918,
-                0.919, 0.921, 0.922, 0.924, 0.925, 0.926, 0.927, 0.928, 0.928, 0.929, 0.929, 0.93, 0.93, 0.93, 0.931, 0.931, 0.93, 0.93, 0.93, 0.93,
-                0.929, 0.929, 0.928, 0.927, 0.926, 0.925, 0.924, 0.923, 0.922, 0.92, 0.919, 0.917, 0.915, 0.913, 0.911, 0.909, 0.907, 0.905, 0.903, 0.9};
+            const static float lut[240] = AUDIOLINK_LUT;
 
             float4 frag (v2f_customrendertexture IN) : SV_Target
             {
@@ -203,6 +192,7 @@ Shader "AudioLink/Internal/AudioLink"
                     totalWindow += window;
                     phase += phaseDelta;
                 }
+                float magPhase = atan2(amplitude.y, amplitude.x);
                 float mag = (length(amplitude) / totalWindow) * AUDIOLINK_BASE_AMPLITUDE * _Gain;
 
                 // Treble compensation
@@ -218,7 +208,8 @@ Shader "AudioLink/Internal/AudioLink"
                 // Red:   Spectrum power, served straight up
                 // Green: Filtered power EQ'd, used by AudioLink 4 Band
                 // Blue:  Filtered spectrum
-                return float4(mag, magEQ, magFilt, 1);
+                // Alpha: Phase of the signal
+                return float4(mag, magEQ, magFilt, magPhase);
             }
             ENDCG
         }
@@ -578,17 +569,30 @@ Shader "AudioLink/Internal/AudioLink"
                     //Second Row y = 1
                     if( coordinateLocal.x < 4 )
                     {
-                        if( _ThemeColorMode == 1 )
+                        float4 customThemeColor = 0;
+                        switch (coordinateLocal.x)
                         {
-                            if( coordinateLocal.x == 0 ) return _CustomThemeColor0;
-                            if( coordinateLocal.x == 1 ) return _CustomThemeColor1;
-                            if( coordinateLocal.x == 2 ) return _CustomThemeColor2;
-                            if( coordinateLocal.x == 3 ) return _CustomThemeColor3;
+                            case 0:
+                                customThemeColor = _CustomThemeColor0;
+                                break;
+                            case 1:
+                                customThemeColor = _CustomThemeColor1;
+                                break;
+                            case 2:
+                                customThemeColor = _CustomThemeColor2;
+                                break;
+                            case 3:
+                                customThemeColor = _CustomThemeColor3;
+                                break;
+                            default:
+                                break;
                         }
-                        else
-                        {
-                            return AudioLinkGetSelfPixelData(ALPASS_CCCOLORS+uint2(coordinateLocal.x,0));
-                        }
+
+                        if (_ThemeColorMode == 1)
+                            return customThemeColor;
+
+                        float3 ccColor = AudioLinkGetSelfPixelData(ALPASS_CCCOLORS+uint2(coordinateLocal.x, _ThemeColorMode == 2)).rgb;
+                        return float4(ccColor, 1);
                     }
                     else if( coordinateLocal.x == 4 )
                     {
@@ -906,6 +910,16 @@ Shader "AudioLink/Internal/AudioLink"
                     float4 ThisNote = notes[id];
                     static const float AudioLinkColorOutputIntensity = 0.4;
                     return float4( AudioLinkCCtoRGB( glsl_mod(ThisNote.x,AUDIOLINK_EXPBINS), ThisNote.z * AudioLinkColorOutputIntensity, AUDIOLINK_ROOTNOTE), 1.0 );
+                }
+                else if( coordinateLocal.x >= COLORCHORD_MAX_NOTES+3 && coordinateLocal.x < COLORCHORD_MAX_NOTES*2+4 && coordinateLocal.y == 1 )
+                {
+                    // Colorchord colors, but persistent rather than fading to black when there is no intensity.
+                    float3 prevColor = AudioLinkGetSelfPixelData(coordinateGlobal);
+                    uint id = coordinateLocal.x - (COLORCHORD_MAX_NOTES+2);
+                    float4 ThisNote = notes[id];
+                    static const float AudioLinkColorOutputIntensity = 1.1;
+                    float3 newColor = AudioLinkCCtoRGB( glsl_mod(ThisNote.x,AUDIOLINK_EXPBINS), AudioLinkColorOutputIntensity, AUDIOLINK_ROOTNOTE);
+                    return float4(lerp(prevColor, newColor, saturate(ThisNote.z)), ThisNote.z );
                 }
                 return 0;
             }

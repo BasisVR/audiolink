@@ -1,6 +1,10 @@
 {
     "name": "AudioLink",
+    "rootNamespace": "",
     "references": [
+        "UdonSharp.Runtime",
+        "UdonSharp.Lib",
+        "VRC.Udon"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
@@ -8,9 +12,7 @@
     "overrideReferences": false,
     "precompiledReferences": [],
     "autoReferenced": true,
-    "defineConstraints": [
-    ],
-    "versionDefines": [
-    ],
+    "defineConstraints": [],
+    "versionDefines": [],
     "noEngineReferences": false
 }

@@ -9,24 +9,23 @@ namespace AudioLink.Editor
     {
         private const string OldAbsolutePath = "Assets/AudioLink/Shaders/AudioLink.cginc";
         private const string NewAbsolutePath = "Packages/com.llealloo.audiolink/Runtime/Shaders/AudioLink.cginc";
-        private const string MenuItemPath = "Tools/AudioLink/Update AudioLink Compatible Shaders";
+        private const string UpgradeMenuItemPath = "Tools/AudioLink/Update AudioLink Compatible Shaders";
 
-        private const string DialogText =
+        private const string UpgradeDialogText =
             "Do you want to check all shaders in this project for AudioLink 0.3.x compatibility and update them if necessary? This is useful for upgrading projects using AudioLink 0.2.x or below."
             + "\n" + "\n" +
             "If you choose 'Go Ahead', shader files in this project which include references to 'Assets/AudioLink/Shaders/AudioLink.cginc' will be edited to use the new path introduced by AudioLink 0.3.x. Shaders which already use the new or custom path will be unaffected. You should make a backup before proceeding."
             + "\n" + "\n" +
-            "(You can always run this utility manually via the " + MenuItemPath + " menu command)";
+            "(You can always run this utility manually via the " + UpgradeMenuItemPath + " menu command)";
 
-        private const string DialogTitle = "Upgrade AudioLink compatible shaders";
-        private const string DialogOkButton = "I Made a Backup, Go Ahead!";
-        private const string DialogCancelButton = "No Thanks";
+        private const string UpgradeDialogTitle = "Upgrade AudioLink compatible shaders?";
+        private const string UpgradeDialogOkButton = "I Made a Backup, Go Ahead!";
+        private const string UpgradeDialogCancelButton = "No Thanks";
 
-
-        [MenuItem(MenuItemPath)]
+        [MenuItem(UpgradeMenuItemPath)]
         public static void UpgradeShaders()
         {
-            if (EditorUtility.DisplayDialog(DialogTitle, DialogText, DialogOkButton, DialogCancelButton))
+            if (EditorUtility.DisplayDialog(UpgradeDialogTitle, UpgradeDialogText, UpgradeDialogOkButton, UpgradeDialogCancelButton))
             {
                 UpgradeShaderFiles();
                 UpgradeCgincFiles();
@@ -45,7 +44,7 @@ namespace AudioLink.Editor
                 // we want to avoid built-in shaders so we check the Path
                 if (path.StartsWith("Assets") || path.StartsWith("Packages"))
                 {
-                    ReplaceInFile(path);
+                    ReplaceCgincInFile(path);
                 }
             }
         }
@@ -57,7 +56,7 @@ namespace AudioLink.Editor
 
             foreach (string cginc in cgincs)
             {
-                ReplaceInFile(cginc);
+                ReplaceCgincInFile(cginc);
             }
         }
 
@@ -84,7 +83,7 @@ namespace AudioLink.Editor
             return cgincList;
         }
 
-        private static void ReplaceInFile(string path)
+        private static void ReplaceCgincInFile(string path)
         {
             string[] shaderSource = File.ReadAllLines(path);
             bool shouldWrite = false;
