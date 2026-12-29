@@ -1,5 +1,6 @@
 #if UNITY_EDITOR && !COMPILER_UDONSHARP
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -524,9 +525,19 @@ namespace AudioLink
             resolver.StartInfo.FileName = resolverPath;
 
             foreach (string argument in args)
-                resolver.StartInfo.Arguments += argument + " ";
+            {
+                if (!string.IsNullOrEmpty(argument))
+                {
+                    resolver.StartInfo.ArgumentList.Add(argument);
+                }
+            }
 
             return resolver;
+        }
+
+        private static bool IsWebAddress(string url)
+        {
+            return Uri.TryCreate(url, UriKind.Absolute, out Uri address) && (address.Scheme == Uri.UriSchemeHttp || address.Scheme == Uri.UriSchemeHttps);
         }
 
         public static void Transcode(string url, Action<ResolvingRequest> callback, string outPath, VideoFormat videoFormat)
@@ -534,29 +545,33 @@ namespace AudioLink
 
             ResolvingRequest transcode = new ResolvingRequest();
 
-            string[] ffmpegArgs = new string[13] {
+            if (!IsWebAddress(url))
+            {
+                Debug.LogWarning("[AudioLink:FFmpeg] Unable to transcode: not a web address");
+                callback(null);
+                return;
+            }
+
+            List<string> ffmpegArgs = new List<string>
+            {
                 "-hide_banner",
-
                 "-y",
-
-                "-hwaccel auto",
-
-                "-i", $"\"{url}\"",
-
+                "-hwaccel", "auto",
+                "-i", url,
                 "-c:a", $"{videoFormat.AudioCodec}",
-
                 "-c:v", $"{videoFormat.VideoCodec}",
-
-                videoFormat.VideoCodec == "vp8" ? "-cpu-used 6 -deadline realtime -qmin 0 -qmax 50 -crf 5 -minrate 1M -maxrate 1M -b:v 1M" : "",
-
-                "-f", $"{videoFormat.Container}",
-
-                $"\"{outPath}\""
             };
+            if (videoFormat.VideoCodec == "vp8")
+            {
+                ffmpegArgs.AddRange("-cpu-used 6 -deadline realtime -qmin 0 -qmax 50 -crf 5 -minrate 1M -maxrate 1M -b:v 1M".Split(' '));
+            }
+            ffmpegArgs.Add("-f");
+            ffmpegArgs.Add($"{videoFormat.Container}");
+            ffmpegArgs.Add(outPath);
 
             _ffmpegError = "";
 
-            _ffmpegProc = ResolvingProcess(_ffmpegPath, ffmpegArgs);
+            _ffmpegProc = ResolvingProcess(_ffmpegPath, ffmpegArgs.ToArray());
 
             _ffmpegProc.Exited += (sender, args) =>
             {
@@ -695,6 +710,13 @@ namespace AudioLink
 
             useFFmpeg = _cachedEditorPrefs.useFFmpeg;
 
+            if (!IsWebAddress(url))
+            {
+                Debug.LogWarning("[AudioLink:YT-dlp] Unable to resolve: not a web address");
+                callback(null);
+                return;
+            }
+
             // Catch playlist runaway
             url = SanitizeURL(url, "https://www.youtube.com/", '&');
             url = SanitizeURL(url, "https://youtu.be/", '?');
@@ -736,16 +758,16 @@ namespace AudioLink
                 _ffmpegProc.StandardInput.Flush();
             }
 
-            string[] ytdlpArgs = new string[8] {
+            string[] ytdlpArgs = new string[] {
                 "--no-check-certificate",
                 "--no-cache-dir",
                 "--rm-cache-dir",
 
                 dumpJson ? "--dump-json" : "",
 
-                "-f", $"\"mp4[height<=?{resolution}][protocol^=http]/best[height<=?{resolution}][protocol^=http]\"",
+                "-f", $"mp4[height<=?{resolution}][protocol^=http]/best[height<=?{resolution}][protocol^=http]",
 
-                "--get-url", $"\"{url}\""
+                "--get-url", "--", url
             };
 
             System.Diagnostics.Process ytdlpProc = ResolvingProcess(_ytdlpPath, ytdlpArgs);
@@ -781,6 +803,12 @@ namespace AudioLink
                         {
                             if (useFFmpeg)
                                 Debug.LogWarning($"[AudioLink:FFmpeg] Unable to convert URL '{url}' : FFmpeg not found");
+
+                            if (!IsWebAddress(args.Data))
+                            {
+                                callback(null);
+                                return;
+                            }
 
                             request.resolvedURL = args.Data;
                             request.isDone = true;
