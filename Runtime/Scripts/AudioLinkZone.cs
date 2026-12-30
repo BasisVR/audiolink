@@ -31,7 +31,7 @@ namespace AudioLink
 #else
         private void OnTriggerEnter(Collider player)
         {
-            if (!player.gameObject.CompareTag("Player")) return;
+            if (!(player is CharacterController) && !player.gameObject.CompareTag("Player")) return;
 #endif
             if (disableSource && audioLink.audioSource != null) audioLink.audioSource.gameObject.SetActive(false);
 
